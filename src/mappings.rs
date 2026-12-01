@@ -15,15 +15,21 @@ pub const ENCODER_COUNT: usize = 0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     AMPGD6,
+    AMPGD6V2,
 }
 
 pub const FIFINE_VID: u16 = 0x3142;
 pub const AMPGD6_PID: u16 = 0x0007;
+/// Second hardware revision of the FIFINE Ampligame D6 (D6 Pro).
+/// Same 15-key layout, but the HID descriptor declares a 1024-byte
+/// output report, so it needs the larger-packet protocol.
+pub const AMPGD6_PID_V2: u16 = 0x0060;
 
 // Map all queries to usage page 65440 and usage id 1 for now
 pub const AMPGD6_QUERY: DeviceQuery = DeviceQuery::new(65440, 1, FIFINE_VID, AMPGD6_PID);
+pub const AMPGD6_QUERY_V2: DeviceQuery = DeviceQuery::new(65440, 1, FIFINE_VID, AMPGD6_PID_V2);
 
-pub const QUERIES: [DeviceQuery; 1] = [AMPGD6_QUERY];
+pub const QUERIES: [DeviceQuery; 2] = [AMPGD6_QUERY, AMPGD6_QUERY_V2];
 
 impl Kind {
     /// Matches devices VID+PID pairs to correct kinds
@@ -31,6 +37,7 @@ impl Kind {
         match vid {
             FIFINE_VID => match pid {
                 AMPGD6_PID => Some(Kind::AMPGD6),
+                AMPGD6_PID_V2 => Some(Kind::AMPGD6V2),
                 _ => None,
             },
             _ => None,
@@ -41,13 +48,16 @@ impl Kind {
     pub fn write_protocol_version(&self) -> usize {
         match self {
             Self::AMPGD6 => 1,
+            // 0060 declares a 1024-byte output report. Protocol v1 pads to
+            // 513 bytes and the firmware silently drops every command.
+            Self::AMPGD6V2 => 3,
         }
     }
 
     /// Returns the protocol version expected by the D6 input reports.
     pub fn read_protocol_version(&self) -> usize {
         match self {
-            Self::AMPGD6 => 3,
+            Self::AMPGD6 | Self::AMPGD6V2 => 3,
         }
     }
 
@@ -56,13 +66,18 @@ impl Kind {
     pub fn human_name(&self) -> &'static str {
         match &self {
             Self::AMPGD6 => "FIFINE Ampligame D6",
+            Self::AMPGD6V2 => "FIFINE Ampligame D6 (0060)",
         }
     }
 
     pub fn image_format(&self, _key: u8) -> ImageFormat {
         // Larger frames get cropped by the device firmware.
         // Keep the conservative size and let the renderer center the source image.
-        let size = (100, 100);
+        // The 0060 revision uses the Stream Dock 293V3 key canvas (112x112).
+        let size = match self {
+            Self::AMPGD6 => (100, 100),
+            Self::AMPGD6V2 => (112, 112),
+        };
 
         ImageFormat {
             mode: ImageMode::JPEG,
@@ -74,7 +89,7 @@ impl Kind {
 
     pub fn supports_brightness(&self) -> bool {
         match self {
-            Self::AMPGD6 => true,
+            Self::AMPGD6 | Self::AMPGD6V2 => true,
         }
     }
 
@@ -84,13 +99,13 @@ impl Kind {
             // after a period of inactivity. Without a periodic heartbeat the
             // first button press after idling is swallowed while the device
             // wakes up, so the user has to press twice.
-            Self::AMPGD6 => true,
+            Self::AMPGD6 | Self::AMPGD6V2 => true,
         }
     }
 
     pub fn known_singleton_limit(&self) -> bool {
         match self {
-            Self::AMPGD6 => true,
+            Self::AMPGD6 | Self::AMPGD6V2 => true,
         }
     }
 
@@ -99,6 +114,7 @@ impl Kind {
     pub fn id_suffix(&self) -> &'static str {
         match &self {
             Self::AMPGD6 => "AMPGD6",
+            Self::AMPGD6V2 => "AMPGD6V2",
         }
     }
 }
@@ -113,4 +129,30 @@ pub struct CandidateDevice {
     pub id: String,
     pub dev: HidDeviceInfo,
     pub kind: Kind,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_both_d6_revisions() {
+        assert_eq!(
+            Kind::from_vid_pid(FIFINE_VID, AMPGD6_PID),
+            Some(Kind::AMPGD6)
+        );
+        assert_eq!(
+            Kind::from_vid_pid(FIFINE_VID, AMPGD6_PID_V2),
+            Some(Kind::AMPGD6V2)
+        );
+        assert_eq!(Kind::from_vid_pid(FIFINE_VID, 0x1234), None);
+    }
+
+    #[test]
+    fn v2_uses_protocol_v3_and_112px_canvas() {
+        let kind = Kind::AMPGD6V2;
+        assert_eq!(kind.write_protocol_version(), 3);
+        assert_eq!(kind.read_protocol_version(), 3);
+        assert_eq!(kind.image_format(0).size, (112, 112));
+    }
 }

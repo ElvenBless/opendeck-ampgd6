@@ -19,6 +19,7 @@ Requires OpenDeck 2.5.0 or newer
 ## Supported devices
 
 - FIFINE Ampligame D6 (3142:0007)
+- FIFINE Ampligame D6 / D6 Pro (3142:0060)
 
 ## Known issues
 
@@ -42,7 +43,7 @@ Requires OpenDeck 2.5.0 or newer
 ## Device specifications
 
 - Layout: 3 rows × 5 columns (15 buttons)
-- Protocol version: 1
+- Protocol version: 1 (3142:0007) / 3 (3142:0060)
 
 ## Troubleshooting
 

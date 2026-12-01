@@ -1,5 +1,11 @@
 # Changelog
 
+## [Development]
+
+### 🚀 Features
+
+- Add support for the FIFINE Ampligame D6 / D6 Pro hardware revision `3142:0060` (protocol v3, 1024-byte reports, 112×112 key images)
+
 ## [1.0.0] - 2026-10-16
 
 First release of the [ciscosweater](https://github.com/ciscosweater/opendeck-ampgd6) fork.
