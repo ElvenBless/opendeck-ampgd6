@@ -44,6 +44,11 @@ const HID_READ_TIMEOUT: Duration = Duration::from_secs(1);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(8);
 const RENDER_CHANNEL_CAPACITY: usize = 64;
 const USB_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+// A device can be temporarily unavailable while the host starts (another
+// process still holds it, USB enumeration is late, ...). Keep retrying instead
+// of giving up until the device is replugged.
+const INIT_RETRY_DELAY: Duration = Duration::from_secs(1);
+const MAX_INIT_RETRY_DELAY: Duration = Duration::from_secs(30);
 
 static DEVICE_RENDERERS: LazyLock<Mutex<HashMap<String, Arc<DeviceRenderHandle>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -127,61 +132,79 @@ pub async fn device_task(candidate: CandidateDevice, token: CancellationToken) {
         log::debug!("Keepalive is disabled for {}", candidate.id);
     }
 
-    let device = async {
-        log::info!("Connecting to device...");
-        let device = connect(&candidate).await?;
-        log::info!("Device connected successfully");
+    let mut retry_delay = INIT_RETRY_DELAY;
+    let device: Device = loop {
+        if token.is_cancelled() {
+            log::info!("Device task cancelled before {} connected", candidate.id);
+            return;
+        }
 
-        if candidate.kind.supports_brightness() {
-            log::info!("Setting brightness...");
-            if let Err(e) = device.set_brightness(50).await {
+        let attempt: Result<Device, MirajazzError> = async {
+            log::info!("Connecting to device...");
+            let device = connect(&candidate).await?;
+            log::info!("Device connected successfully");
+
+            if candidate.kind.supports_brightness() {
+                log::info!("Setting brightness...");
+                if let Err(e) = device.set_brightness(50).await {
+                    log::warn!(
+                        "Failed to set brightness (this may be normal for this device): {}",
+                        e
+                    );
+                } else {
+                    log::info!("Brightness set successfully");
+                }
+            }
+
+            log::info!("Clearing all button images...");
+            if let Err(e) =
+                clear_all_button_images_for_kind(&device, &candidate.id, &candidate.kind).await
+            {
                 log::warn!(
-                    "Failed to set brightness (this may be normal for this device): {}",
+                    "Failed to clear all button images during init for device {}: {}",
+                    candidate.id,
                     e
                 );
             } else {
-                log::info!("Brightness set successfully");
+                log::info!("Button images cleared successfully");
             }
+
+            log::info!("Flushing device...");
+            if let Err(e) = device.flush().await {
+                log::warn!(
+                    "Failed to flush device (this may be normal for this device): {}",
+                    e
+                );
+            } else {
+                log::info!("Device flushed successfully");
+            }
+
+            Ok(device)
         }
+        .await;
 
-        log::info!("Clearing all button images...");
-        if let Err(e) =
-            clear_all_button_images_for_kind(&device, &candidate.id, &candidate.kind).await
-        {
-            log::warn!(
-                "Failed to clear all button images during init for device {}: {}",
-                candidate.id,
-                e
-            );
-        } else {
-            log::info!("Button images cleared successfully");
-        }
+        match attempt {
+            Ok(device) => break device,
+            Err(err) => {
+                // Do not call handle_error here: it cancels this task's token
+                // and deregisters a device that was never registered.
+                log::error!(
+                    "Had error during device init for {}: {}. Retrying in {:?}",
+                    candidate.id,
+                    err,
+                    retry_delay
+                );
 
-        log::info!("Flushing device...");
-        if let Err(e) = device.flush().await {
-            log::warn!(
-                "Failed to flush device (this may be normal for this device): {}",
-                e
-            );
-        } else {
-            log::info!("Device flushed successfully");
-        }
+                tokio::select! {
+                    _ = tokio::time::sleep(retry_delay) => {}
+                    _ = token.cancelled() => {
+                        log::info!("Device task cancelled while retrying {}", candidate.id);
+                        return;
+                    }
+                }
 
-        Ok(device)
-    }
-    .await;
-
-    let device: Device = match device {
-        Ok(device) => device,
-        Err(err) => {
-            handle_error(&candidate.id, err).await;
-
-            log::error!(
-                "Had error during device init, finishing device task: {:?}",
-                candidate
-            );
-
-            return;
+                retry_delay = (retry_delay * 2).min(MAX_INIT_RETRY_DELAY);
+            }
         }
     };
 

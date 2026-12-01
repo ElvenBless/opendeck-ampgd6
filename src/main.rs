@@ -16,6 +16,7 @@ use tokio::signal::unix::{SignalKind, signal};
 mod device;
 mod inputs;
 mod mappings;
+mod parent_watchdog;
 mod watcher;
 
 pub static DEVICES: LazyLock<RwLock<HashMap<String, Arc<Device>>>> =
@@ -131,6 +132,9 @@ async fn sigterm() -> EventHandlerResult {
 
 #[tokio::main]
 async fn main() -> EventHandlerResult {
+    // Leave no orphan behind if OpenDeck dies without closing the socket.
+    parent_watchdog::spawn();
+
     // Set OPENDECK_AMPGD6_LOG=debug (or trace/warn/...) to change verbosity.
     let log_level = std::env::var("OPENDECK_AMPGD6_LOG")
         .ok()
